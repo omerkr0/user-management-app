@@ -71,3 +71,13 @@ button,input,select{font:inherit}button:not(:disabled){cursor:pointer}button:dis
   .toolbar .select-box:nth-of-type(3){flex-basis:100%;min-width:110px}
   .role-legend{gap:5px}.role-legend button{padding:3px 6px}
 }
+
+/* The hosted demo is explicitly local to this browser, never a shared directory. */
+.demo-banner{display:flex;align-items:center;gap:14px;background:#f0edff;border:1px solid #dcd5ff;border-radius:12px;padding:14px 16px;margin-bottom:24px}
+.demo-banner-icon{width:35px;height:35px;border-radius:9px;flex-shrink:0;display:grid;place-items:center;background:#e6e0ff;color:#5b4bc6}
+.demo-banner>div{flex:1;min-width:0}
+.demo-banner h2{font-size:14px;font-weight:730;color:#3e328e;margin:0 0 3px}
+.demo-banner p{font-size:12px;line-height:1.5;color:#5d537a;margin:0}
+.demo-banner .button{flex-shrink:0;color:#5144b1}
+.demo-warning{border:1px solid #dfd8ff;color:#6651a8;background:#f7f5ff;border-radius:8px;padding:9px}
+@media(max-width:600px){.demo-banner{align-items:flex-start;flex-wrap:wrap;gap:10px;padding:12px}.demo-banner-icon{width:29px;height:29px}.demo-banner>div{flex:1 1 calc(100% - 39px)}.demo-banner .button{margin-left:39px}}

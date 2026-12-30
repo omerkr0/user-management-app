@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
-import { ApiError, deleteUser, listUsers, Query, roles, saveUser, Stats, statuses, stats, User, UserInput, UserPage } from '@/services/UserService';
+import { ApiError, deleteUser, isPublicDemo, listUsers, Query, resetDemo, roles, saveUser, Stats, statuses, stats, subscribeDemo, User, UserInput, UserPage } from '@/services/UserService';
 import { copy, Copy, errorFields, errorMessage, Feedback, Locale, readableDate, setLanguage, validate } from '@/lib/i18n';
 
 const initialQuery: Query = {q:'', role:'', status:'', sort:'newest', page:1, pageSize:6};
@@ -100,12 +100,34 @@ function UserDialog({modal,onClose,onSuccess,t,locale}:{modal:EditModal,onClose:
             </select>{fields.includes('status')&&<span className="field-error" id="status-error">{t.fieldErrors.status}</span>}</div>
           </div>
           <p className="form-note">{t.roleDisclaimer}</p>
+          {isPublicDemo&&<p className="form-note demo-warning">{t.demoFormNote}</p>}
         </div>}
       {failure!==null&&<p className="notice error" role="alert">{errorMessage(failure,t)}</p>}
       <footer className="dialog-footer">
         <button type="button" className="button secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
         <button type="submit" className={'button '+(modal.kind==='delete'?'danger':'primary')} disabled={busy}>{busy?t.working:modal.kind==='delete'?t.deleteUser:modal.kind==='create'?t.add:t.save}</button>
       </footer>
+    </form>
+  </dialog>;
+}
+
+function ResetDialog({t,locale,onClose,onSuccess}:{t:Copy,locale:Locale,onClose:()=>void,onSuccess:()=>void}) {
+  const dialog=useRef<HTMLDialogElement>(null);
+  const [busy,setBusy]=useState(false);
+  const [failure,setFailure]=useState<unknown>(null);
+  useEffect(()=>{const node=dialog.current;node?.showModal();return ()=>{if(node?.open)node.close();}},[]);
+  async function submit(event:FormEvent){
+    event.preventDefault();
+    if(busy)return;
+    setBusy(true);setFailure(null);
+    try{await resetDemo();onSuccess();}catch(error){setFailure(error);}finally{setBusy(false);}
+  }
+  return <dialog className="modal" lang={locale} aria-labelledby="reset-title" ref={dialog} onCancel={event=>{event.preventDefault();if(!busy)onClose();}}>
+    <form onSubmit={submit}>
+      <div className="dialog-head"><div><p className="eyebrow">{t.publicDemo}</p><h2 id="reset-title">{t.resetTitle}</h2></div><button type="button" className="icon-button" aria-label={t.close} onClick={onClose} disabled={busy}><Icon name="close"/></button></div>
+      <p className="delete-message">{t.resetDescription}</p>
+      {failure!==null&&<p className="notice error" role="alert">{errorMessage(failure,t)}</p>}
+      <footer className="dialog-footer"><button type="button" className="button secondary" onClick={onClose} disabled={busy}>{t.cancel}</button><button type="submit" className="button primary" disabled={busy}>{busy?t.working:t.resetDemo}</button></footer>
     </form>
   </dialog>;
 }
@@ -136,6 +158,8 @@ export default function Home({locale}:{locale:Locale}) {
   const loadError=loading?null:requestError;
   const [modal,setModal]=useState<EditModal|null>(null);
   const [notice,setNotice]=useState<Feedback|null>(null);
+  const [resetOpen,setResetOpen]=useState(false);
+  useEffect(()=>subscribeDemo(()=>setRevision(old=>old+1)),[]);
   useEffect(()=>{
     const timer=setTimeout(()=>setQuery(old=>old.q===search.trim()?old:{...old,q:search.trim(),page:1}),240);
     return ()=>clearTimeout(timer);
@@ -172,19 +196,20 @@ export default function Home({locale}:{locale:Locale}) {
       <a href="#directory" className="nav-item active"><Icon name="users" size={18}/> {t.nav}</a>
       <a href="#overview" className="nav-item"><Icon name="grid" size={18}/> {t.overview}</a>
       <div className="sidebar-bottom">
-        <span className="local-indicator"><span/> {t.localDemo}</span>
-        <p>Next.js · Go · SQLite</p>
+        <span className="local-indicator"><span/> {isPublicDemo?t.publicDemo:t.localDemo}</span>
+        <p>{isPublicDemo?"Next.js · localStorage":"Next.js · Go · SQLite"}</p>
         <p>{t.fictional}</p>
       </div>
     </aside>
     <main className="main">
-      <header className="topbar"><div className="breadcrumb">{t.workspace} <Icon name="chevron" size={14}/> <strong>{t.users}</strong></div><div className="topbar-actions"><span className="demo-tag"><span/> {t.portfolio}</span>
+      <header className="topbar"><div className="breadcrumb">{t.workspace} <Icon name="chevron" size={14}/> <strong>{t.users}</strong></div><div className="topbar-actions"><span className="demo-tag"><span/> {isPublicDemo?t.publicDemo:t.portfolio}</span>
         <div className="language-switch" role="group" aria-label={t.language}>
           <button type="button" lang="en" aria-label="English" aria-pressed={locale==='en'} onClick={()=>setLanguage('en')}>EN</button>
           <button type="button" lang="tr" aria-label="Türkçe" aria-pressed={locale==='tr'} onClick={()=>setLanguage('tr')}>TR</button>
         </div>
       </div></header>
       <div className="content">
+        {isPublicDemo&&<div className="demo-banner"><span className="demo-banner-icon"><Icon name="grid" size={19}/></span><div><h2>{t.demoBannerTitle}</h2><p>{t.demoBannerText}</p></div><button type="button" className="button secondary small" onClick={()=>setResetOpen(true)}><Icon name="refresh" size={15}/>{t.resetDemo}</button></div>}
         <section id="overview" aria-labelledby="overview-title" className="overview">
           <div className="page-heading"><div><p className="eyebrow">{t.headingEyebrow}</p><h1 id="overview-title">{t.heading}</h1><p>{t.tagline}</p></div>
             <button className="button primary" onClick={()=>openModal({kind:'create'})}><Icon name="plus" size={19}/> {t.add}</button>
@@ -254,9 +279,10 @@ export default function Home({locale}:{locale:Locale}) {
             </div>
           </div>}
         </section>
-        <footer className="footer-note">{t.footer}</footer>
+        <footer className="footer-note">{isPublicDemo?t.demoFooter:t.footer}</footer>
       </div>
     </main>
+    {isPublicDemo&&resetOpen&&<ResetDialog t={t} locale={locale} onClose={()=>setResetOpen(false)} onSuccess={()=>{setResetOpen(false);setNotice('resetSuccess');setSearch('');setQuery(initialQuery);reload();}}/>}
     {modal&&<UserDialog key={modal.kind==='create'?'create':modal.kind+modal.user.id} modal={modal} onClose={()=>setModal(null)} onSuccess={success} t={t} locale={locale}/>}
   </div>;
 }

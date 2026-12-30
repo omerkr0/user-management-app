@@ -68,6 +68,28 @@ python qa/smoke.py
 ```
 Optionally set `DIRECTORY_FRONTEND` to a different local URL, `CHROMIUM_PATH` for a system browser, and `DIRECTORY_SCREENSHOTS` to save desktop/mobile screenshots in both languages.
 
+## Safe public portfolio demo (static build)
+
+The regular run instructions above remain the real Next.js + Go + SQLite application, intended for loopback only. **Do not deploy that backend or the ordinary application build.** Instead, the explicit public-demo build uses the same bilingual interface, search/filtering, validation, pagination, and mobile cards with twelve fictional seeded records. It has **no backend, shared database, authentication, or external data requests**. Browser-only changes persist in localStorage for this site, and the reset action replaces only that demo's records after confirmation while preserving the language preference. Use fictional names/dates and @example.test email addresses only; the public demo rejects real email domains and limits the directory to 200 records. Browser storage is not secure or cross-device synchronized, and concurrent browser tabs are not a production transaction system.
+
+Build for this repository's GitHub Pages subpath:
+
+```sh
+cd frontend
+npm ci
+npm run build:demo
+```
+
+This creates **frontend/out/**, including .nojekyll for GitHub Pages. Publish only the contents of this static folder (no source checkout, DB, backend, .env or node_modules). The default base path is /user-management-app and all assets are served from that subpath. For a different static host, set NEXT_PUBLIC_DIRECTORY_BASE_PATH explicitly (empty for a root-domain host) before running the demo build.
+
+To verify both modes, run the existing local smoke test against the normal Go API + Next production build. Then build the public export and serve it under its base path using a local static HTTP server; run `qa/demo_smoke.py` with DIRECTORY_DEMO_URL set to that address. The static smoke test verifies all requested resources remain under the demo subpath, no API/fetch/write/external request is made, independent browsers have independent records, changes reload locally, and reset and EN/TR mobile CRUD work.
+
+GitHub Pages is a candidate static host; enabling Pages and publishing the exported artifact are separate hosting actions. The included **Publish static public demo** workflow is manually triggered only on the original public repository's main branch, with official actions pinned by commit SHA, read-only build permissions and separate Pages deployment permission. It never enables Pages automatically or deploys the backend.
+
+Once the owner has enabled **Settings → Pages → Build and deployment → Source: GitHub Actions** and the reviewed changes are merged, manually run the **Publish static public demo** workflow on main. The workflow uses the existing Pages base path, builds only the demo, and uploads only frontend/out; no additional token, paid hosting plan or compiled-artifact commit is required. The standard GitHub-hosted runner is free for public repositories, subject to GitHub's usage limits. Check the workflow result and test the actual Pages URL before describing it as live.
+
+Official setup references: [GitHub Pages workflow configuration](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) and [GitHub Actions billing and usage](https://docs.github.com/en/actions/concepts/billing-and-usage).
+
 ## Scope and limitations
 
-This is a local demonstration, **not a production identity or access management system**. Role/status are directory labels — there are no login credentials, authentication, authorization or invitation delivery. Do not expose either port or deploy publicly without implementing proper authentication, authorization, CSRF policy and a production data strategy. Only use fictional demo records.
+The local full-stack app and the static browser demo are **not production identity or access management systems**. Role/status are directory labels — there are no login credentials, authentication, authorization or invitation delivery. Never expose the localhost Go API or regular Next.js backend build publicly without proper authentication, authorization, CSRF policy and a production data strategy. Only the separate static build is intended for public portfolio viewing, using fictional demo records.
