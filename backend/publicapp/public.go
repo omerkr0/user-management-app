@@ -114,10 +114,11 @@ type App struct {
 	api   http.Handler
 	limit limits
 	now   func() time.Time
+	slots chan struct{}
 }
 
 func New(cfg Config, store *database.PublicStore) *App {
-	return &App{cfg: cfg, store: store, api: handlers.NewRouter(store), limit: limits{sessions: map[string]*window{}}, now: time.Now}
+	return &App{cfg: cfg, store: store, api: handlers.NewRouter(store), limit: limits{sessions: map[string]*window{}}, now: time.Now, slots: make(chan struct{}, 8)}
 }
 func failure(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -205,6 +206,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.serveStatic(w, r)
 }
 func (a *App) serveAPI(w http.ResponseWriter, r *http.Request) {
+	// Bound in-flight DB work even when a remote native driver or network stalls.
+	select {
+	case a.slots <- struct{}{}:
+		defer func() { <-a.slots }()
+	default:
+		limited(w)
+		return
+	}
+
 	now := a.now()
 	if !a.limit.globalOK(now) {
 		limited(w)

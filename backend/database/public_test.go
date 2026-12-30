@@ -18,9 +18,15 @@ func demoInput(name string) Input {
 func publicQuery() Query { return Query{Page: 1, PageSize: 50, Sort: "newest"} }
 
 func TestPublicWorkspaceIsolationCapResetAndRestart(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { publicWorkspaceContract(t, OpenPublic) })
+	t.Run("libsql", func(t *testing.T) {
+		publicWorkspaceContract(t, func(path string) (*PublicStore, error) { return openLibSQL("file:" + path) })
+	})
+}
+func publicWorkspaceContract(t *testing.T, open func(string) (*PublicStore, error)) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "public-demo.db")
-	s, err := OpenPublic(path)
+	s, err := open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +98,7 @@ func TestPublicWorkspaceIsolationCapResetAndRestart(t *testing.T) {
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = OpenPublic(path)
+	s, err = open(path)
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}
@@ -140,8 +146,14 @@ func TestPublicWorkspaceIsolationCapResetAndRestart(t *testing.T) {
 	}
 }
 func TestPublicWorkspaceCapacity(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { publicCapacityContract(t, OpenPublic) })
+	t.Run("libsql", func(t *testing.T) {
+		publicCapacityContract(t, func(path string) (*PublicStore, error) { return openLibSQL("file:" + path) })
+	})
+}
+func publicCapacityContract(t *testing.T, open func(string) (*PublicStore, error)) {
 	ctx := context.Background()
-	s, err := OpenPublic(filepath.Join(t.TempDir(), "public-demo.db"))
+	s, err := open(filepath.Join(t.TempDir(), "public-demo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

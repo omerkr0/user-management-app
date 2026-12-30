@@ -6,7 +6,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/mattn/go-sqlite3"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var ErrNotFound = errors.New("user not found")
@@ -68,8 +69,8 @@ func (s *Store) Get(ctx context.Context, id int64) (User, error) {
 }
 
 func duplicate(err error) error {
-	var sqliteErr sqlite3.Error
-	if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
 		return ErrConflict
 	}
 	return err

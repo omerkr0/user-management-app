@@ -3,11 +3,12 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"strings"
 	"unicode"
 
-	"github.com/mattn/go-sqlite3"
+	"modernc.org/sqlite"
 )
 
 // Store owns the SQLite connection. A single connection serializes local demo writes.
@@ -27,13 +28,16 @@ func searchFold(value string) string {
 }
 
 func init() {
-	sql.Register("directory-sqlite3", &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
-		return conn.RegisterFunc("directory_fold", searchFold, true)
-	}})
+	sqlite.MustRegisterDeterministicScalarFunction("directory_fold", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		if value, ok := args[0].(string); ok {
+			return searchFold(value), nil
+		}
+		return "", nil
+	})
 }
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("directory-sqlite3", path)
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, err
 	}

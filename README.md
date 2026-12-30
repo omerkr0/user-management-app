@@ -13,7 +13,7 @@ A full-stack, local user directory with a Next.js / React / TypeScript dashboard
 
 ## Run locally
 
-Requirements: Go 1.21.5+ (CGO enabled, C compiler available for SQLite), Node.js 20.9+ and npm.
+Requirements: Go 1.21.5+ (CGO enabled, C compiler available for libSQL), Node.js 20.9+ and npm.
 
 Terminal 1:
 ```sh
@@ -82,6 +82,25 @@ The normal run instructions above still use the real local Next.js + Go + SQLite
 
 The root Dockerfile builds the Next.js frontend with `npm run build:hosted` and builds the Go binary, then includes only the generated static frontend and binary in the runtime image, not the repository database or dependencies. Go serves the built frontend and real /api endpoints. The old browser-only GitHub Pages workflow was removed; **do not deploy this project through Pages as if it had a backend**.
 
+#### Render Free + Turso (remote libSQL)
+Use a dedicated empty **libSQL** database in Turso, not the newer Turso Database engine or any other project's database. Create a database-scoped token with read/write access; put it only in Render's encrypted environment configuration. The official `go-libsql` driver is pinned in `backend/go.mod`.
+
+Create a Render Docker web service, Free instance, one instance, root Dockerfile, branch `portfolio-upgrade-2026` for review, health path `/health`. No persistent disk is required in explicit remote mode. Disable automatic deploys while checking the review commit. Set these environment variables:
+
+| Variable | Value |
+| --- | --- |
+| PUBLIC_STORAGE | `turso` |
+| TURSO_DATABASE_URL | `libsql://<dedicated-database>.turso.io` (no path/query) |
+| TURSO_AUTH_TOKEN | secret database-scoped token |
+| PUBLIC_ORIGIN | `https://<service>.onrender.com` (no trailing slash) |
+| PORT | Render-provided |
+| DIRECTORY_MODE, PUBLIC_BIND_HOST, PUBLIC_STATIC_DIR | Docker defaults; `public`, `0.0.0.0`, `/app/public` |
+
+Startup refuses missing or malformed remote configuration, failed DB initialization, and existing unrelated schemas. It never falls back to local disk. SQL migrations initialize a dedicated marker atomically; the remote path does not use SQLite file-level PRAGMAs or a custom SQLite UDF. Expired child rows and workspaces are deleted together in transactions, with record caps and bounded tenant-only Unicode search. Direct SQLite mode uses pure-Go modernc SQLite to avoid conflicting bundled C symbols with native go-libsql, and retains its file marker and disk-specific controls. Remote physical reclamation and provider backups/retention are provider-controlled; the 24h expiry is application access expiry, not a guarantee of provider backup deletion. Free-tier sleeping, quotas and provider outages are possible. Do not enable paid upgrades; keep the database dedicated and fictional-only. A failed network transaction is surfaced as an error, not silently retried as success; the native driver may not promptly cancel in-flight operations, so public API concurrency is also capped.
+
+Verify startup and HTTPS health, then create/edit/delete fictional records using two independent browsers, verify isolation, and confirm data survives service restart. Never publish the token or use an unrelated database. The offline Go tests exercise the native libSQL driver locally, not the actual hosted Turso endpoints. See [Turso Go](https://docs.turso.tech/sdk/go/quickstart), [official Go driver](https://github.com/tursodatabase/go-libsql) and [Render Docker deploys](https://render.com/docs/docker).
+
+#### Railway persistent SQLite (alternative)
 Configure a separate Railway service from the reviewed source, root Dockerfile, one replica only, and a dedicated persistent volume mounted at **/data**. The checked-in `railway.toml` uses Dockerfile and `/health`. Required runtime variables:
 
 | Setting | Value |
@@ -95,7 +114,7 @@ Configure a separate Railway service from the reviewed source, root Dockerfile, 
 
 Railway mounts volumes as root. The Docker entrypoint checks the actual /data mount, checks Railway's mount path when supplied, changes **only** the mounted directory owner to uid 10001, then drops privileges and starts the Go process with no extra capabilities. If the runtime overrides the image user, configure `RAILWAY_RUN_UID=0` to allow the short startup gate; the long-running Go service still runs as uid 10001. No recursive chown is performed. A missing volume, invalid HTTPS origin or wrong frontend build fails startup. The reverse proxy must terminate HTTPS and preserve the configured Host; forwarded origin/host headers are not trusted.
 
-The only dedicated database file is /data/public-demo.db. Public DB initialization checks the SQLite application marker **before opening any existing non-demo database for writes**. The tracked legacy users.db and local development directory.db are not copied into the container. Keep the service/database on one instance; do not configure replicas or reuse another application's volume.
+In SQLite mode the only dedicated database file is /data/public-demo.db. Public DB initialization checks the SQLite application marker **before opening any existing non-demo database for writes**. The tracked legacy users.db and local development directory.db are not copied into the container. Keep the service/database on one instance; do not configure replicas or reuse another application's volume.
 
 ### Limits and security model
 

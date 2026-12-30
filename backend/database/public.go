@@ -66,8 +66,8 @@ func OpenPublic(path string) (*PublicStore, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_foreign_keys=on&_busy_timeout=3000"}
-	db, err := sql.Open("directory-sqlite3", uri.String())
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(3000)"}
+	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +81,25 @@ func OpenPublic(path string) (*PublicStore, error) {
 	return s, nil
 }
 func (s *PublicStore) Close() error { return s.db.Close() }
+
+var publicSchema = []string{
+	"CREATE TABLE workspaces(id TEXT PRIMARY KEY CHECK(length(id)=64), expires_at INTEGER NOT NULL)",
+	`CREATE TABLE demo_users(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                username TEXT NOT NULL COLLATE NOCASE,
+                fullname TEXT NOT NULL,
+                email TEXT NOT NULL COLLATE NOCASE CHECK(email LIKE '%@example.test'),
+                birthdate TEXT NOT NULL DEFAULT '' CHECK(birthdate=''),
+                role TEXT NOT NULL CHECK(role IN ('Admin','Member','Viewer')),
+                status TEXT NOT NULL CHECK(status IN ('Active','Inactive','Invited')),
+                created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+                UNIQUE(workspace_id,username), UNIQUE(workspace_id,email)
+              )`,
+	"CREATE INDEX demo_users_workspace ON demo_users(workspace_id,role,status)",
+	"CREATE INDEX workspaces_expires ON workspaces(expires_at)",
+}
+
 func (s *PublicStore) migrate() error {
 	var marker, version int
 	if err := s.db.QueryRow("PRAGMA application_id").Scan(&marker); err != nil {
@@ -102,25 +121,10 @@ func (s *PublicStore) migrate() error {
 			return err
 		}
 		defer tx.Rollback()
-		for _, q := range []string{
-			"CREATE TABLE workspaces(id TEXT PRIMARY KEY CHECK(length(id)=64), expires_at INTEGER NOT NULL)",
-			`CREATE TABLE demo_users(
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-                username TEXT NOT NULL COLLATE NOCASE,
-                fullname TEXT NOT NULL,
-                email TEXT NOT NULL COLLATE NOCASE CHECK(email LIKE '%@example.test'),
-                birthdate TEXT NOT NULL DEFAULT '' CHECK(birthdate=''),
-                role TEXT NOT NULL CHECK(role IN ('Admin','Member','Viewer')),
-                status TEXT NOT NULL CHECK(status IN ('Active','Inactive','Invited')),
-                created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
-                UNIQUE(workspace_id,username), UNIQUE(workspace_id,email)
-              )`,
-			"CREATE INDEX demo_users_workspace ON demo_users(workspace_id,role,status)",
-			"CREATE INDEX workspaces_expires ON workspaces(expires_at)",
+		for _, q := range append(append([]string{}, publicSchema...),
 			fmt.Sprintf("PRAGMA application_id=%d", publicAppID),
 			fmt.Sprintf("PRAGMA user_version=%d", publicSchemaVersion),
-		} {
+		) {
 			if _, err := tx.Exec(q); err != nil {
 				return err
 			}
@@ -145,18 +149,32 @@ func (s *PublicStore) migrate() error {
 	return nil
 }
 func (s *PublicStore) CleanupExpired(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM workspaces WHERE expires_at<=?", s.now().Unix())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = cleanupExpired(ctx, tx, s.now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func cleanupExpired(ctx context.Context, tx *sql.Tx, now int64) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM demo_users WHERE workspace_id IN (SELECT id FROM workspaces WHERE expires_at<=?)", now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM workspaces WHERE expires_at<=?", now)
 	return err
 }
 func seedWorkspace(ctx context.Context, tx *sql.Tx, owner string) error {
+	var values []string
+	var args []any
 	for _, d := range demoRecords {
-		_, err := tx.ExecContext(ctx, `INSERT INTO demo_users(workspace_id,username,fullname,email,birthdate,role,status,created_at,updated_at)
-          VALUES(?,?,?,?,'',?,?,datetime('now'),datetime('now'))`, owner, d.username, d.name, d.username+"@example.test", d.role, d.status)
-		if err != nil {
-			return err
-		}
+		values = append(values, "(?,?,?,?,'',?,?,datetime('now'),datetime('now'))")
+		args = append(args, owner, d.username, d.name, d.username+"@example.test", d.role, d.status)
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, "INSERT INTO demo_users(workspace_id,username,fullname,email,birthdate,role,status,created_at,updated_at) VALUES "+strings.Join(values, ","), args...)
+	return err
 }
 func (s *PublicStore) CreateWorkspace(ctx context.Context, owner string) (time.Time, error) {
 	if len(owner) != 64 {
@@ -168,7 +186,7 @@ func (s *PublicStore) CreateWorkspace(ctx context.Context, owner string) (time.T
 	}
 	defer tx.Rollback()
 	now := s.now()
-	if _, err = tx.ExecContext(ctx, "DELETE FROM workspaces WHERE expires_at<=?", now.Unix()); err != nil {
+	if err = cleanupExpired(ctx, tx, now.Unix()); err != nil {
 		return time.Time{}, err
 	}
 	var count int
@@ -230,6 +248,27 @@ func (s *PublicStore) Get(ctx context.Context, id int64) (User, error) {
 	}
 	return scan(s.db.QueryRowContext(ctx, "SELECT "+columns+" FROM demo_users WHERE workspace_id=? AND id=?", owner, id))
 }
+func activeWorkspace(ctx context.Context, tx *sql.Tx, owner string, now int64) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM workspaces WHERE id=? AND expires_at>?", owner, now).Scan(&n); err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrWorkspace
+	}
+	return nil
+}
+func publicDuplicate(ctx context.Context, tx *sql.Tx, owner string, id int64, in Input) error {
+	var n int
+	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM demo_users WHERE workspace_id=? AND id<>? AND (username=? COLLATE NOCASE OR email=? COLLATE NOCASE)", owner, id, in.Username, in.Email).Scan(&n)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrConflict
+	}
+	return nil
+}
 func (s *PublicStore) Create(ctx context.Context, in Input) (User, error) {
 	owner, err := workspace(ctx)
 	if err != nil {
@@ -243,12 +282,18 @@ func (s *PublicStore) Create(ctx context.Context, in Input) (User, error) {
 		return User{}, err
 	}
 	defer tx.Rollback()
+	if err = activeWorkspace(ctx, tx, owner, s.now().Unix()); err != nil {
+		return User{}, err
+	}
 	var n int
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM demo_users WHERE workspace_id=?", owner).Scan(&n); err != nil {
 		return User{}, err
 	}
 	if n >= MaxPublicRecords {
 		return User{}, ErrPublicLimit
+	}
+	if err = publicDuplicate(ctx, tx, owner, 0, in); err != nil {
+		return User{}, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO demo_users(workspace_id,username,fullname,email,birthdate,role,status,created_at,updated_at)
       VALUES(?,?,?,?,'',?,?,datetime('now'),datetime('now'))`, owner, in.Username, in.Fullname, in.Email, in.Role, in.Status)
@@ -278,6 +323,15 @@ func (s *PublicStore) Update(ctx context.Context, id int64, in Input) (User, err
 		return User{}, err
 	}
 	defer tx.Rollback()
+	if err = activeWorkspace(ctx, tx, owner, s.now().Unix()); err != nil {
+		return User{}, err
+	}
+	if _, err = scan(tx.QueryRowContext(ctx, "SELECT "+columns+" FROM demo_users WHERE workspace_id=? AND id=?", owner, id)); err != nil {
+		return User{}, err
+	}
+	if err = publicDuplicate(ctx, tx, owner, id, in); err != nil {
+		return User{}, err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE demo_users SET username=?,fullname=?,email=?,role=?,status=?,updated_at=datetime('now') WHERE workspace_id=? AND id=?`, in.Username, in.Fullname, in.Email, in.Role, in.Status, owner, id)
 	if err != nil {
 		return User{}, duplicate(err)
@@ -318,11 +372,7 @@ func (s *PublicStore) List(ctx context.Context, q Query) (Page, error) {
 	}
 	where := []string{"workspace_id=?"}
 	args := []any{owner}
-	if q.Search != "" {
-		term := searchFold(q.Search)
-		where = append(where, `(instr(directory_fold(username),?)>0 OR instr(directory_fold(fullname),?)>0 OR instr(directory_fold(email),?)>0)`)
-		args = append(args, term, term, term)
-	}
+
 	if q.Role != "" {
 		where = append(where, "role=?")
 		args = append(args, q.Role)
@@ -336,33 +386,38 @@ func (s *PublicStore) List(ctx context.Context, q Query) (Page, error) {
 	if order == "" {
 		order = "id DESC"
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// A workspace contains at most 100 records. Filter the bounded tenant-only
+	// result in Go for Unicode parity across SQLite and libSQL (no remote UDF).
+	args = append(args, MaxPublicRecords+1)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+columns+filter+" ORDER BY "+order+" LIMIT ?", args...)
 	if err != nil {
 		return page, err
 	}
-	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, "SELECT count(*)"+filter, args...).Scan(&page.Total); err != nil {
-		return page, err
-	}
-	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
-	rows, err := tx.QueryContext(ctx, "SELECT "+columns+filter+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
-	if err != nil {
-		return page, err
-	}
+	defer rows.Close()
+	term := searchFold(q.Search)
+	matches := make([]User, 0, MaxPublicRecords)
 	for rows.Next() {
 		u, err := scan(rows)
 		if err != nil {
-			rows.Close()
 			return page, err
 		}
-		page.Items = append(page.Items, u)
+		if term == "" || strings.Contains(searchFold(u.Username), term) || strings.Contains(searchFold(u.Fullname), term) || strings.Contains(searchFold(u.Email), term) {
+			matches = append(matches, u)
+		}
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
+	if err = rows.Err(); err != nil {
 		return page, err
 	}
-	return page, tx.Commit()
+	page.Total = len(matches)
+	offset := (q.Page - 1) * q.PageSize
+	if offset >= 0 && offset < len(matches) {
+		end := offset + q.PageSize
+		if end > len(matches) {
+			end = len(matches)
+		}
+		page.Items = matches[offset:end]
+	}
+	return page, nil
 }
 func (s *PublicStore) Stats(ctx context.Context) (Stats, error) {
 	var out Stats
@@ -386,6 +441,9 @@ func (s *PublicStore) Reset(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = activeWorkspace(ctx, tx, owner, s.now().Unix()); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM demo_users WHERE workspace_id=?", owner); err != nil {
 		return err
 	}

@@ -10,7 +10,7 @@ import (
 func TestSeedOnlyEmptyAndLegacyMigration(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "old.db")
-	old, err := sql.Open("sqlite3", path)
+	old, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestSeedOnlyEmptyAndLegacyMigration(t *testing.T) {
 }
 func TestLegacyDuplicateMigrationIsNonDestructive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
-	old, err := sql.Open("sqlite3", path)
+	old, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestLegacyDuplicateMigrationIsNonDestructive(t *testing.T) {
 		s.Close()
 		t.Fatal("duplicate migration should fail")
 	}
-	check, err := sql.Open("sqlite3", path)
+	check, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}

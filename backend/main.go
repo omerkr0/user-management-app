@@ -37,11 +37,22 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		data := os.Getenv("PUBLIC_DATA_DIR")
-		if !filepath.IsAbs(data) {
-			return errors.New("public mode requires an explicit absolute PUBLIC_DATA_DIR")
+		var store *database.PublicStore
+		switch env("PUBLIC_STORAGE", "sqlite") {
+		case "sqlite":
+			if os.Getenv("TURSO_DATABASE_URL") != "" || os.Getenv("TURSO_AUTH_TOKEN") != "" {
+				return errors.New("Turso variables require explicit PUBLIC_STORAGE=turso")
+			}
+			data := os.Getenv("PUBLIC_DATA_DIR")
+			if !filepath.IsAbs(data) {
+				return errors.New("public SQLite requires an explicit absolute PUBLIC_DATA_DIR")
+			}
+			store, err = database.OpenPublic(filepath.Join(data, "public-demo.db"))
+		case "turso":
+			store, err = database.OpenTurso(os.Getenv("TURSO_DATABASE_URL"), os.Getenv("TURSO_AUTH_TOKEN"))
+		default:
+			return errors.New("PUBLIC_STORAGE must be sqlite or turso")
 		}
-		store, err := database.OpenPublic(filepath.Join(data, "public-demo.db"))
 		if err != nil {
 			return err
 		}
