@@ -1,84 +1,59 @@
-// UserService.ts
-
-// Defining the User interface for user object
-interface User {
-    id: number;
-    username: string;
-    fullname: string;
-    email: string;
-    birthdate: string;
+export const roles = ['Admin', 'Member', 'Viewer'] as const;
+export const statuses = ['Active', 'Invited', 'Inactive'] as const;
+export type Role = typeof roles[number];
+export type Status = typeof statuses[number];
+export interface UserInput {
+  username: string;
+  fullname: string;
+  email: string;
+  birthdate: string;
+  role: Role;
+  status: Status;
+}
+export interface User extends UserInput {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface UserPage {
+  items: User[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+export interface Stats {
+  total: number;
+  active: number;
+  invited: number;
+  inactive: number;
+  admin: number;
+  member: number;
+  viewer: number;
+}
+export interface Query {
+  q: string;
+  role: string;
+  status: string;
+  sort: string;
+  page: number;
+  pageSize: number;
+}
+export class ApiError extends Error {
+  constructor(message: string, public readonly fields: Record<string, string> = {}) { super(message); }
+}
+async function request<T>(route: string, init?: RequestInit): Promise<T> {
+  const response = await fetch('/api' + route, {...init, headers: {...(init?.body ? {'Content-Type':'application/json'} : {}), ...init?.headers}});
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ApiError(body?.error ?? 'The directory is temporarily unavailable. Please retry.', body?.fields);
   }
-  
-  // Base URL for the API
-  const BASE_URL = "http://localhost:8000";
-  
-  // Function to fetch the list of users from the server
-  export const listUsers = async (): Promise<User[]> => {
-    try {
-      const response = await fetch(`${BASE_URL}/listusers`);
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error("Kullanıcılar getirilirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to add a new user to the server
-  export const addUser = async (newUser: User) => {
-    try {
-      const response = await fetch(`${BASE_URL}/adduser`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(newUser),
-        mode: "cors",
-      });
-  
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error("Kullanıcı eklenirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to edit an existing user on the server
-  export const editUser = async (userId: number, updatedUser: User) => {
-    try {
-      const response = await fetch(`${BASE_URL}/edituser/${userId}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(updatedUser),
-        mode: "cors",
-      });
-  
-      if (!response.ok) {
-        console.error("Kullanıcı güncelleme başarısız");
-      }
-    } catch (error) {
-      console.error("Kullanıcı güncellenirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to delete an existing user from the server
-  export const deleteUser = async (userId: number) => {
-    try {
-      const response = await fetch(`${BASE_URL}/deleteuser/${userId}`, {
-        method: "DELETE",
-        mode: "cors",
-      });
-  
-      if (!response.ok) {
-        console.error("Kullanıcıyı silme başarısız oldu");
-      }
-    } catch (error) {
-      console.error("Kullanıcıyı silerken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
+  return response.status === 204 ? undefined as T : response.json();
+}
+export const listUsers = (query: Query, signal?: AbortSignal) => request<UserPage>('/users?' + new URLSearchParams({
+  q: query.q, role: query.role, status: query.status, sort: query.sort, page: String(query.page), pageSize: String(query.pageSize),
+}), {signal});
+export const stats = (signal?: AbortSignal) => request<Stats>('/stats', {signal});
+export const saveUser = (input: UserInput, id?: number) => request<User>(id == null ? '/users' : '/users/' + id, {
+  method: id == null ? 'POST' : 'PUT', body: JSON.stringify(input),
+});
+export const deleteUser = (id: number) => request<void>('/users/' + id, {method:'DELETE'});

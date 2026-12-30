@@ -1,82 +1,181 @@
 package database
 
 import (
-	"log"
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+
+	"github.com/mattn/go-sqlite3"
 )
 
-// InitializeDefaultUser inserts a default user into the 'users' table if it does not exist
-func InitializeDefaultUser() error {
-	// Insert default user if not already present
-	_, err := DB.Exec(`
-		INSERT OR IGNORE INTO users (username, fullname, email, birthdate) VALUES ('John_user', 'John Doe', 'john_doe@gmail.com', '2001-05-15' );
-	`)
+var ErrNotFound = errors.New("user not found")
+var ErrConflict = errors.New("username or email already exists")
+
+type Input struct {
+	Username  string `json:"username"`
+	Fullname  string `json:"fullname"`
+	Email     string `json:"email"`
+	Birthdate string `json:"birthdate"`
+	Role      string `json:"role"`
+	Status    string `json:"status"`
+}
+
+type User struct {
+	ID int64 `json:"id"`
+	Input
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type Query struct {
+	Search, Role, Status, Sort string
+	Page, PageSize             int
+}
+
+type Page struct {
+	Items    []User `json:"items"`
+	Total    int    `json:"total"`
+	Page     int    `json:"page"`
+	PageSize int    `json:"pageSize"`
+}
+
+type Stats struct {
+	Total    int `json:"total"`
+	Active   int `json:"active"`
+	Invited  int `json:"invited"`
+	Inactive int `json:"inactive"`
+	Admin    int `json:"admin"`
+	Member   int `json:"member"`
+	Viewer   int `json:"viewer"`
+}
+
+const columns = "id, coalesce(username,''), coalesce(fullname,''), coalesce(email,''), coalesce(birthdate,''), role, status, created_at, updated_at"
+
+type scanner interface{ Scan(...any) error }
+
+func scan(s scanner) (User, error) {
+	var u User
+	err := s.Scan(&u.ID, &u.Username, &u.Fullname, &u.Email, &u.Birthdate, &u.Role, &u.Status, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return u, err
+}
+
+func (s *Store) Get(ctx context.Context, id int64) (User, error) {
+	return scan(s.db.QueryRowContext(ctx, "SELECT "+columns+" FROM users WHERE id=?", id))
+}
+
+func duplicate(err error) error {
+	var sqliteErr sqlite3.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) Create(ctx context.Context, in Input) (User, error) {
+	result, err := s.db.ExecContext(ctx, `INSERT INTO users(username,fullname,email,birthdate,role,status,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,datetime('now'),datetime('now'))`, in.Username, in.Fullname, in.Email, in.Birthdate, in.Role, in.Status)
 	if err != nil {
-		log.Println("Failed to insert default user:", err)
+		return User{}, duplicate(err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return User{}, err
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) Update(ctx context.Context, id int64, in Input) (User, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE users SET username=?,fullname=?,email=?,birthdate=?,role=?,status=?,updated_at=datetime('now') WHERE id=?`, in.Username, in.Fullname, in.Email, in.Birthdate, in.Role, in.Status, id)
+	if err != nil {
+		return User{}, duplicate(err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return User{}, err
+	}
+	if n == 0 {
+		return User{}, ErrNotFound
+	}
+	return s.Get(ctx, id)
+}
+
+func (s *Store) Delete(ctx context.Context, id int64) error {
+	result, err := s.db.ExecContext(ctx, "DELETE FROM users WHERE id=?", id)
+	if err != nil {
 		return err
 	}
-
-	return nil
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
-// InsertUser inserts a new user into the 'users' table
-func InsertUser(newUser User) (int64, error) {
-	// Insert a new user into the 'users' table
-	result, err := DB.Exec("INSERT INTO users (username, fullname, email, birthdate) VALUES (?, ?, ?, ?)",
-		newUser.Username, newUser.Fullname, newUser.Email, newUser.Birthdate)
-	if err != nil {
-		log.Println("Failed to insert user:", err)
-		return 0, err
+func (s *Store) List(ctx context.Context, q Query) (Page, error) {
+	where := []string{"1=1"}
+	args := []any{}
+	if q.Search != "" {
+		escaped := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(q.Search)
+		like := "%" + escaped + "%"
+		where = append(where, `(username LIKE ? ESCAPE '\' OR fullname LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
 	}
-
-	// Get the ID of the newly inserted user
-	userID, _ := result.LastInsertId()
-	return userID, nil
-}
-
-// GetAllUsers retrieves all users from the 'users' table
-func GetAllUsers() ([]User, error) {
-	// Retrieve all users from the 'users' table
-	rows, err := DB.Query("SELECT id, username, fullname, email, birthdate FROM users ORDER BY id ASC")
-	if err != nil {
-		log.Println("Failed to query users:", err)
-		return nil, err
+	if q.Role != "" {
+		where = append(where, "role=?")
+		args = append(args, q.Role)
 	}
-	defer rows.Close()
-
-	// Create a slice to store users
-	var users []User
+	if q.Status != "" {
+		where = append(where, "status=?")
+		args = append(args, q.Status)
+	}
+	filter := " FROM users WHERE " + strings.Join(where, " AND ")
+	order := map[string]string{"name": "fullname COLLATE NOCASE ASC,id ASC", "name-desc": "fullname COLLATE NOCASE DESC,id DESC", "oldest": "id ASC", "newest": "id DESC"}[q.Sort]
+	if order == "" {
+		order = "id DESC"
+	}
+	page := Page{Items: []User{}, Page: q.Page, PageSize: q.PageSize}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+	if err = tx.QueryRowContext(ctx, "SELECT count(*)"+filter, args...).Scan(&page.Total); err != nil {
+		return page, err
+	}
+	args = append(args, q.PageSize, (q.Page-1)*q.PageSize)
+	rows, err := tx.QueryContext(ctx, "SELECT "+columns+filter+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
+	if err != nil {
+		return page, err
+	}
 	for rows.Next() {
-		var user User
-		// Parse the data from each row into the User struct
-		if err := rows.Scan(&user.ID, &user.Username, &user.Fullname, &user.Email, &user.Birthdate); err != nil {
-			log.Println("Failed to scan user:", err)
-			return nil, err
+		u, err := scan(rows)
+		if err != nil {
+			rows.Close()
+			return page, err
 		}
-		users = append(users, user)
+		page.Items = append(page.Items, u)
 	}
-
-	return users, nil
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return page, err
+	}
+	return page, tx.Commit()
 }
 
-// UpdateUser updates an existing user in the 'users' table
-func UpdateUser(userID int, updatedUser User) error {
-	// Update an existing user in the 'users' table
-	_, err := DB.Exec("UPDATE users SET username = ?, fullname = ?, email = ?, birthdate = ? WHERE id = ?",
-		updatedUser.Username, updatedUser.Fullname, updatedUser.Email, updatedUser.Birthdate, userID)
-	if err != nil {
-		log.Println("Failed to update user:", err)
-		return err
-	}
-	return nil
-}
-
-// DeleteUser deletes an existing user from the 'users' table
-func DeleteUser(userID int) error {
-	// Delete an existing user from the 'users' table
-	_, err := DB.Exec("DELETE FROM users WHERE id = ?", userID)
-	if err != nil {
-		log.Println("Failed to delete user:", err)
-		return err
-	}
-	return nil
+func (s *Store) Stats(ctx context.Context) (Stats, error) {
+	var out Stats
+	err := s.db.QueryRowContext(ctx, `SELECT count(*),
+       count(CASE WHEN status='Active' THEN 1 END),
+       count(CASE WHEN status='Invited' THEN 1 END),
+       count(CASE WHEN status='Inactive' THEN 1 END),
+       count(CASE WHEN role='Admin' THEN 1 END),
+       count(CASE WHEN role='Member' THEN 1 END),
+       count(CASE WHEN role='Viewer' THEN 1 END)
+       FROM users`).Scan(&out.Total, &out.Active, &out.Invited, &out.Inactive, &out.Admin, &out.Member, &out.Viewer)
+	return out, err
 }

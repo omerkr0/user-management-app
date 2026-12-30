@@ -1,0 +1,7 @@
+backend/*.db
+backend/*.db-*
+backend/*.db-journal
+backend/*.db-shm
+backend/*.db-wal
+backend/backend
+.DS_Store
