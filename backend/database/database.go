@@ -4,15 +4,36 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+	"unicode"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 // Store owns the SQLite connection. A single connection serializes local demo writes.
 type Store struct{ db *sql.DB }
 
+// Fold only search keys, not stored user values. Treat the four Turkish
+// dotted/dotless I variants as equivalent for tolerant cross-language search.
+func searchFold(value string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case 'I', 'İ', 'ı', 'i':
+			return 'i'
+		default:
+			return unicode.ToLower(r)
+		}
+	}, value)
+}
+
+func init() {
+	sql.Register("directory-sqlite3", &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+		return conn.RegisterFunc("directory_fold", searchFold, true)
+	}})
+}
+
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("directory-sqlite3", path)
 	if err != nil {
 		return nil, err
 	}

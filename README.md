@@ -4,10 +4,11 @@ A full-stack, local user directory with a Next.js / React / TypeScript dashboard
 
 ## What it does
 
-- Search by full name, username or email; filter by assigned role or account status; sort and paginate results on the server.
+- Search by full name, username or email, including case-insensitive Turkish characters; filter with interactive status cards and role distribution, sort and paginate on the server, and change the page size.
+- Switch between English and Türkçe with a persistent language preference. All UI, dialogs, validation feedback and statuses are translated; stored role/status values remain canonical and user-entered text is preserved. Mobile records use complete cards with direct edit/delete controls.
 - Read real database totals and role distribution from the dashboard.
 - Create, edit and delete records through labeled forms and a confirmation dialog; server-side field validation, duplicate protection and useful missing-record and failed-request states.
-- SQLite migrations preserve existing records and enforce case-insensitive uniqueness; parameterized search escapes wildcard characters.
+- SQLite migrations preserve existing records and enforce case-insensitive uniqueness; parameterized search treats wildcard characters literally.
 - Test HTTP routes against isolated temporary SQLite databases and smoke-test the complete UI using a browser.
 
 ## Run locally
@@ -45,7 +46,7 @@ The old tracked `backend/users.db` is left intact and is **not opened by default
 | DELETE | /api/users/:id | Remove record, 204 |
 | GET | /api/stats | Unfiltered status and role totals |
 
-POST/PUT accept JSON fields `username`, `fullname`, `email`, `birthdate` (optional YYYY-MM-DD or empty string), `role` (Admin/Member/Viewer), `status` (Active/Invited/Inactive). JSON error responses include a message and optional field errors. Old exercise endpoints were replaced; front end and backend upgrade together.
+POST/PUT accept JSON fields `username`, `fullname`, `email`, `birthdate` (optional YYYY-MM-DD or empty string), `role` (Admin/Member/Viewer), `status` (Active/Invited/Inactive). JSON error responses include the original message, an additive machine-readable code and optional field errors keyed by input name. The client translates known codes and safely handles unknown errors without displaying raw upstream text. Old exercise endpoints were replaced; front end and backend upgrade together.
 
 ## Verification
 
@@ -65,7 +66,7 @@ Browser test (optional Python Playwright + Chromium installed): run the app agai
 ```sh
 python qa/smoke.py
 ```
-Optionally set `DIRECTORY_FRONTEND` to a different local URL, `CHROMIUM_PATH` for a system browser, and `DIRECTORY_SCREENSHOTS` to save desktop/mobile screenshots.
+Optionally set `DIRECTORY_FRONTEND` to a different local URL, `CHROMIUM_PATH` for a system browser, and `DIRECTORY_SCREENSHOTS` to save desktop/mobile screenshots in both languages.
 
 ## Scope and limitations
 

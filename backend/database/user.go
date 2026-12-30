@@ -119,10 +119,9 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	where := []string{"1=1"}
 	args := []any{}
 	if q.Search != "" {
-		escaped := strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_").Replace(q.Search)
-		like := "%" + escaped + "%"
-		where = append(where, `(username LIKE ? ESCAPE '\' OR fullname LIKE ? ESCAPE '\' OR email LIKE ? ESCAPE '\')`)
-		args = append(args, like, like, like)
+		term := searchFold(q.Search)
+		where = append(where, `(instr(directory_fold(coalesce(username,'')),?)>0 OR instr(directory_fold(coalesce(fullname,'')),?)>0 OR instr(directory_fold(coalesce(email,'')),?)>0)`)
+		args = append(args, term, term, term)
 	}
 	if q.Role != "" {
 		where = append(where, "role=?")

@@ -21,6 +21,7 @@ import (
 type API struct{ store *database.Store }
 type apiError struct {
 	Error  string            `json:"error"`
+	Code   string            `json:"code"`
 	Fields map[string]string `json:"fields,omitempty"`
 }
 
@@ -36,7 +37,7 @@ func NewRouter(store *database.Store) http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			if r.Method != http.MethodGet && r.Method != http.MethodHead &&
 				r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				respond(w, http.StatusForbidden, apiError{Error: "Cross-site mutations are not allowed."})
+				respond(w, http.StatusForbidden, apiError{Code: "cross_site", Error: "Cross-site mutations are not allowed."})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -49,8 +50,12 @@ func NewRouter(store *database.Store) http.Handler {
 	r.HandleFunc("/api/users/{id}", a.remove).Methods(http.MethodDelete)
 	r.HandleFunc("/api/stats", a.stats).Methods(http.MethodGet)
 	r.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"status": "ok"}) }).Methods(http.MethodGet)
-	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { respond(w, 404, apiError{Error: "Route not found."}) })
-	r.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { respond(w, 405, apiError{Error: "Method not allowed."}) })
+	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 404, apiError{Code: "route_not_found", Error: "Route not found."})
+	})
+	r.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 405, apiError{Code: "method_not_allowed", Error: "Method not allowed."})
+	})
 	return r
 }
 func respond(w http.ResponseWriter, status int, v any) {
@@ -63,18 +68,18 @@ func respond(w http.ResponseWriter, status int, v any) {
 func handleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, database.ErrNotFound):
-		respond(w, 404, apiError{Error: "User not found. Refresh the directory."})
+		respond(w, 404, apiError{Code: "not_found", Error: "User not found. Refresh the directory."})
 	case errors.Is(err, database.ErrConflict):
-		respond(w, 409, apiError{Error: "This username or email is already in use."})
+		respond(w, 409, apiError{Code: "conflict", Error: "This username or email is already in use."})
 	default:
 		log.Printf("Directory database operation failed: %T", err)
-		respond(w, 500, apiError{Error: "The directory service could not complete the request."})
+		respond(w, 500, apiError{Code: "server_error", Error: "The directory service could not complete the request."})
 	}
 }
 func id(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	value, err := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
 	if err != nil || value < 1 {
-		respond(w, 400, apiError{Error: "Invalid user ID."})
+		respond(w, 400, apiError{Code: "invalid_id", Error: "Invalid user ID."})
 		return 0, false
 	}
 	return value, true
@@ -88,7 +93,7 @@ func readInput(w http.ResponseWriter, r *http.Request) (database.Input, bool) {
 	var input database.Input
 	ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || ct != "application/json" {
-		respond(w, 415, apiError{Error: "JSON request body required."})
+		respond(w, 415, apiError{Code: "unsupported_media", Error: "JSON request body required."})
 		return input, false
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
@@ -96,14 +101,14 @@ func readInput(w http.ResponseWriter, r *http.Request) (database.Input, bool) {
 	if err := dec.Decode(&input); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			respond(w, 413, apiError{Error: "Request body is too large."})
+			respond(w, 413, apiError{Code: "body_too_large", Error: "Request body is too large."})
 		} else {
-			respond(w, 400, apiError{Error: "Invalid JSON request."})
+			respond(w, 400, apiError{Code: "bad_json", Error: "Invalid JSON request."})
 		}
 		return input, false
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		respond(w, 400, apiError{Error: "Only one JSON object is allowed."})
+		respond(w, 400, apiError{Code: "one_object", Error: "Only one JSON object is allowed."})
 		return input, false
 	}
 	input.Username = strings.TrimSpace(input.Username)
@@ -133,7 +138,7 @@ func readInput(w http.ResponseWriter, r *http.Request) (database.Input, bool) {
 		fields["status"] = "Select a supported status."
 	}
 	if len(fields) > 0 {
-		respond(w, 422, apiError{Error: "Please correct the highlighted fields.", Fields: fields})
+		respond(w, 422, apiError{Code: "validation", Error: "Please correct the highlighted fields.", Fields: fields})
 		return input, false
 	}
 	return input, true
@@ -148,7 +153,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 		if raw := values.Get(key); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n < 1 || (key == "pageSize" && n > 50) || (key == "page" && n > 1000000) {
-				respond(w, 400, apiError{Error: "Invalid pagination parameters."})
+				respond(w, 400, apiError{Code: "invalid_pagination", Error: "Invalid pagination parameters."})
 				return
 			}
 			*target = n
@@ -156,7 +161,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(q.Search) > 160 || (q.Role != "" && !validRole(q.Role)) || (q.Status != "" && !validStatus(q.Status)) ||
 		(q.Sort != "newest" && q.Sort != "oldest" && q.Sort != "name" && q.Sort != "name-desc") {
-		respond(w, 400, apiError{Error: "Invalid search, filter or sort."})
+		respond(w, 400, apiError{Code: "invalid_filter", Error: "Invalid search, filter or sort."})
 		return
 	}
 	page, err := a.store.List(r.Context(), q)

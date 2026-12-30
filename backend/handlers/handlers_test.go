@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -170,5 +171,41 @@ func TestConcurrentDuplicateRequests(t *testing.T) {
 	}
 	if created != 1 || conflict != 7 {
 		t.Fatalf("created=%d conflicts=%d", created, conflict)
+	}
+}
+
+func TestStableErrorCodesAndTurkishSearch(t *testing.T) {
+	h := setup(t)
+	r := send(h, "POST", "/api/users", body("isil.kaya", "Işıl Özçelik", "isil@example.test", "Member", "Active"))
+	expect(t, r, 201)
+	for _, q := range []string{"ışıl", "IŞIL", "İŞIL", "ÖZÇELİK", "özçelik"} {
+		r = send(h, "GET", "/api/users?q="+url.QueryEscape(q), "")
+		expect(t, r, 200)
+		var p database.Page
+		if err := json.Unmarshal(r.Body.Bytes(), &p); err != nil || p.Total != 1 || len(p.Items) != 1 || p.Items[0].Fullname != "Işıl Özçelik" {
+			t.Fatalf("search %q should find the original unmodified name: %s", q, r.Body)
+		}
+	}
+	cases := []struct {
+		method, path, body, code string
+		status                   int
+	}{
+		{"POST", "/api/users", body("ISIL.KAYA", "Duplicate", "dup@example.test", "Member", "Active"), "conflict", 409},
+		{"POST", "/api/users", body("x", "", "not-email", "Owner", "Pending"), "validation", 422},
+		{"GET", "/api/users?sort=invalid", "", "invalid_filter", 400},
+		{"GET", "/api/users?page=-1", "", "invalid_pagination", 400},
+		{"GET", "/api/users/999", "", "not_found", 404},
+		{"GET", "/api/users/0", "", "invalid_id", 400},
+	}
+	for _, tc := range cases {
+		r = send(h, tc.method, tc.path, tc.body)
+		expect(t, r, tc.status)
+		var response apiError
+		if err := json.Unmarshal(r.Body.Bytes(), &response); err != nil || response.Code != tc.code || response.Error == "" {
+			t.Fatalf("%s %s: expected stable code %s and compatible error string; got %s", tc.method, tc.path, tc.code, r.Body)
+		}
+		if tc.code == "validation" && len(response.Fields) != 5 {
+			t.Fatalf("field keys not preserved: %s", r.Body)
+		}
 	}
 }
