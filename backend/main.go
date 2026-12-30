@@ -1,59 +1,107 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
 
 	"backend/database"
 	"backend/handlers"
-
-	"github.com/gorilla/mux"
+	"backend/publicapp"
 )
 
-func main() {
-	// Initialize the database
-	database.InitDatabase()
-	defer database.CloseDatabase()
-
-	// Create CORS (Cross-Origin Resource Sharing) middleware
-	corsMiddleware := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Set HTTP headers
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-			// If the incoming request is an OPTIONS request, respond with 200 OK
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-
-			// Continue to the next middleware in other cases
-			next.ServeHTTP(w, r)
-		})
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
-
-	// Define the user addition handler
-	addUserHandler := http.HandlerFunc(handlers.AddUserHandler)
-
-	// Define the user listing handler
-	listUsersHandler := http.HandlerFunc(handlers.ListUsersHandler)
-
-	// Define the user editing handler
-	editUserHandler := http.HandlerFunc(handlers.EditUserHandler)
-
-	// Define the user deletion handler
-	deleteUserHandler := http.HandlerFunc(handlers.DeleteUserHandler)
-
-	// Create the API router
-	apiRouter := mux.NewRouter()
-	apiRouter.Handle("/adduser", corsMiddleware(addUserHandler)).Methods(http.MethodPost)
-	apiRouter.Handle("/listusers", corsMiddleware(listUsersHandler)).Methods(http.MethodGet)
-	apiRouter.Handle("/edituser/{id:[0-9]+}", corsMiddleware(editUserHandler)).Methods(http.MethodPut)
-	apiRouter.Handle("/deleteuser/{id:[0-9]+}", corsMiddleware(deleteUserHandler)).Methods(http.MethodDelete)
-
-	// Start the HTTP server
-	log.Println("Server is available at http://localhost:8000")
-	log.Fatal(http.ListenAndServe(":8000", corsMiddleware(apiRouter)))
+	return fallback
+}
+func run() error {
+	mode := env("DIRECTORY_MODE", "local")
+	var handler http.Handler
+	var addr string
+	if mode == "public" {
+		port := os.Getenv("PORT")
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errors.New("public mode requires a valid PORT")
+		}
+		cfg, err := publicapp.ValidateConfig(os.Getenv("PUBLIC_ORIGIN"), os.Getenv("PUBLIC_STATIC_DIR"))
+		if err != nil {
+			return err
+		}
+		var store *database.PublicStore
+		switch env("PUBLIC_STORAGE", "sqlite") {
+		case "sqlite":
+			if os.Getenv("TURSO_DATABASE_URL") != "" || os.Getenv("TURSO_AUTH_TOKEN") != "" {
+				return errors.New("Turso variables require explicit PUBLIC_STORAGE=turso")
+			}
+			data := os.Getenv("PUBLIC_DATA_DIR")
+			if !filepath.IsAbs(data) {
+				return errors.New("public SQLite requires an explicit absolute PUBLIC_DATA_DIR")
+			}
+			store, err = database.OpenPublic(filepath.Join(data, "public-demo.db"))
+		case "turso":
+			store, err = database.OpenTurso(os.Getenv("TURSO_DATABASE_URL"), os.Getenv("TURSO_AUTH_TOKEN"))
+		default:
+			return errors.New("PUBLIC_STORAGE must be sqlite or turso")
+		}
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		handler = publicapp.New(cfg, store)
+		host := env("PUBLIC_BIND_HOST", "127.0.0.1")
+		if host != "127.0.0.1" && host != "0.0.0.0" {
+			return errors.New("PUBLIC_BIND_HOST must be 127.0.0.1 or 0.0.0.0")
+		}
+		addr = host + ":" + port
+		log.Printf("Public demo service configured on port %s", port)
+		return serve(addr, handler)
+	}
+	if mode != "local" {
+		return errors.New("DIRECTORY_MODE must be local or public")
+	}
+	store, err := database.Open(env("DIRECTORY_DB", "directory.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if os.Getenv("SEED_DEMO") == "1" {
+		if err = store.Seed(context.Background()); err != nil {
+			return err
+		}
+	}
+	addr = "127.0.0.1:" + env("PORT", "8000")
+	handler = handlers.NewRouter(store)
+	log.Printf("Local directory API: http://%s", addr)
+	return serve(addr, handler)
+}
+func serve(addr string, handler http.Handler) error {
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(deadline)
+	}()
+	err := server.ListenAndServe()
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
+}
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
 }

@@ -1,84 +1,49 @@
-// UserService.ts
+import { ApiError, Query, Stats, User, UserInput, UserPage } from './models';
+export * from './models';
 
-// Defining the User interface for user object
-interface User {
-    id: number;
-    username: string;
-    fullname: string;
-    email: string;
-    birthdate: string;
+export const isPublicDemo=process.env.NEXT_PUBLIC_DIRECTORY_MODE==='hosted';
+let sessionPromise:Promise<void>|undefined;
+
+async function responseError(response:Response):Promise<ApiError> {
+  const body=await response.json().catch(()=>null);
+  const code=typeof body?.code==='string'?body.code:'';
+  const fields=body?.fields&&typeof body.fields==='object'&&!Array.isArray(body.fields)?Object.keys(body.fields):[];
+  return new ApiError(code,response.status,fields);
+}
+// Bootstrap once per page, even when the directory and metrics are loaded
+// concurrently. The secure cookie is opaque to JavaScript.
+async function initializeSession():Promise<void> {
+  if(!isPublicDemo)return;
+  if(!sessionPromise){
+    sessionPromise=(async()=>{
+      let response=await fetch('/api/session',{method:'POST',credentials:'same-origin'});
+      // An expired or malformed cookie is explicitly cleared by the server.
+      if(response.status===401)response=await fetch('/api/session',{method:'POST',credentials:'same-origin'});
+      if(!response.ok)throw await responseError(response);
+    })().catch(error=>{sessionPromise=undefined;throw error;});
   }
-  
-  // Base URL for the API
-  const BASE_URL = "http://localhost:8000";
-  
-  // Function to fetch the list of users from the server
-  export const listUsers = async (): Promise<User[]> => {
-    try {
-      const response = await fetch(`${BASE_URL}/listusers`);
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error("Kullanıcılar getirilirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to add a new user to the server
-  export const addUser = async (newUser: User) => {
-    try {
-      const response = await fetch(`${BASE_URL}/adduser`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(newUser),
-        mode: "cors",
-      });
-  
-      const data = await response.json();
-      return data;
-    } catch (error) {
-      console.error("Kullanıcı eklenirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to edit an existing user on the server
-  export const editUser = async (userId: number, updatedUser: User) => {
-    try {
-      const response = await fetch(`${BASE_URL}/edituser/${userId}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(updatedUser),
-        mode: "cors",
-      });
-  
-      if (!response.ok) {
-        console.error("Kullanıcı güncelleme başarısız");
-      }
-    } catch (error) {
-      console.error("Kullanıcı güncellenirken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
-  // Function to delete an existing user from the server
-  export const deleteUser = async (userId: number) => {
-    try {
-      const response = await fetch(`${BASE_URL}/deleteuser/${userId}`, {
-        method: "DELETE",
-        mode: "cors",
-      });
-  
-      if (!response.ok) {
-        console.error("Kullanıcıyı silme başarısız oldu");
-      }
-    } catch (error) {
-      console.error("Kullanıcıyı silerken hata oluştu:", error);
-      throw error;
-    }
-  };
-  
+  await sessionPromise;
+}
+async function request<T>(route:string,init?:RequestInit):Promise<T> {
+  await initializeSession();
+  const response=await fetch('/api'+route,{...init,credentials:'same-origin',headers:{...(init?.body?{'Content-Type':'application/json'}:{}),...init?.headers}});
+  if(!response.ok){
+    // Never replay a mutation automatically in a different workspace.
+    // The next explicit reload/request will bootstrap if the old session died.
+    if(isPublicDemo&&response.status===401)sessionPromise=undefined;
+    throw await responseError(response);
+  }
+  return response.status===204?undefined as T:response.json();
+}
+export const listUsers=(query:Query,signal?:AbortSignal)=>request<UserPage>('/users?'+new URLSearchParams({
+  q:query.q,role:query.role,status:query.status,sort:query.sort,page:String(query.page),pageSize:String(query.pageSize)
+}),{signal});
+export const stats=(signal?:AbortSignal)=>request<Stats>('/stats',{signal});
+export const saveUser=(input:UserInput,id?:number)=>request<User>(id==null?'/users':'/users/'+id,{
+  method:id==null?'POST':'PUT',body:JSON.stringify(input),
+});
+export const deleteUser=(id:number)=>request<void>('/users/'+id,{method:'DELETE'});
+export async function resetDemo(){
+  if(!isPublicDemo)throw new ApiError('method_not_allowed',405);
+  return request<void>('/reset',{method:'POST'});
+}
