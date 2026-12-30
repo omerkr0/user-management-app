@@ -1,14 +1,11 @@
 /** @type {import('next').NextConfig} */
-const demo = process.env.NEXT_PUBLIC_DIRECTORY_MODE === 'demo';
-const basePath = demo ? process.env.NEXT_PUBLIC_DIRECTORY_BASE_PATH || '' : '';
-if (basePath && !/^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(basePath)) {
-  throw new Error('DIRECTORY_BASE_PATH must be an absolute repository path without a trailing slash.');
-}
+const hosted = process.env.NEXT_PUBLIC_DIRECTORY_MODE === 'hosted';
 const nextConfig = {
   reactStrictMode: true,
-  ...(demo ? {
+  ...(hosted ? {
+    // This is a frontend export, not a browser-only demo. Go serves the assets
+    // and the live same-origin REST API from one hosted service.
     output: 'export',
-    basePath,
     trailingSlash: true,
     images: {unoptimized: true},
   } : {

@@ -128,19 +128,21 @@ func (s *Store) Seed(ctx context.Context) error {
 	if count != 0 {
 		return nil
 	}
-	data := []struct{ name, username, role, status string }{
-		{"Ada Brooks", "ada.brooks", "Admin", "Active"}, {"Maya Chen", "maya.chen", "Member", "Active"},
-		{"Leo Martins", "leo.martins", "Viewer", "Active"}, {"Deniz Kaya", "deniz.kaya", "Member", "Invited"},
-		{"Noah Reed", "noah.reed", "Member", "Active"}, {"Ece Aras", "ece.aras", "Viewer", "Inactive"},
-		{"Lina Park", "lina.park", "Admin", "Active"}, {"Amir Patel", "amir.patel", "Member", "Active"},
-		{"Sofia Ruiz", "sofia.ruiz", "Viewer", "Invited"}, {"Alex Morgan", "alex.morgan", "Member", "Inactive"},
-		{"Avery Cook", "avery.cook", "Member", "Active"}, {"Sam Rivera", "sam.rivera", "Viewer", "Active"},
-	}
-	for _, d := range data {
+
+	for _, d := range demoRecords {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO users(username,fullname,email,birthdate,role,status,created_at,updated_at)
           VALUES(?,?,?,'',?,?,datetime('now'),datetime('now'))`, d.username, d.name, d.username+"@example.test", d.role, d.status); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+var demoRecords = []struct{ name, username, role, status string }{
+	{"Ada Brooks", "ada.brooks", "Admin", "Active"}, {"Maya Chen", "maya.chen", "Member", "Active"},
+	{"Leo Martins", "leo.martins", "Viewer", "Active"}, {"Deniz Kaya", "deniz.kaya", "Member", "Invited"},
+	{"Noah Reed", "noah.reed", "Member", "Active"}, {"Ece Aras", "ece.aras", "Viewer", "Inactive"},
+	{"Lina Park", "lina.park", "Admin", "Active"}, {"Amir Patel", "amir.patel", "Member", "Active"},
+	{"Sofia Ruiz", "sofia.ruiz", "Viewer", "Invited"}, {"Alex Morgan", "alex.morgan", "Member", "Inactive"},
+	{"Avery Cook", "avery.cook", "Member", "Active"}, {"Sam Rivera", "sam.rivera", "Viewer", "Active"},
 }

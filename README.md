@@ -68,28 +68,64 @@ python qa/smoke.py
 ```
 Optionally set `DIRECTORY_FRONTEND` to a different local URL, `CHROMIUM_PATH` for a system browser, and `DIRECTORY_SCREENSHOTS` to save desktop/mobile screenshots in both languages.
 
-## Safe public portfolio demo (static build)
+## Hosted full-stack portfolio demo
 
-The regular run instructions above remain the real Next.js + Go + SQLite application, intended for loopback only. **Do not deploy that backend or the ordinary application build.** Instead, the explicit public-demo build uses the same bilingual interface, search/filtering, validation, pagination, and mobile cards with twelve fictional seeded records. It has **no backend, shared database, authentication, or external data requests**. Browser-only changes persist in localStorage for this site, and the reset action replaces only that demo's records after confirmation while preserving the language preference. Use fictional names/dates and @example.test email addresses only; the public demo rejects real email domains and limits the directory to 200 records. Browser storage is not secure or cross-device synchronized, and concurrent browser tabs are not a production transaction system.
+The normal run instructions above still use the real local Next.js + Go + SQLite app on loopback. The separate hosted build also uses the actual Go REST API and persistent SQLite. It serves the compiled Next.js/React frontend and the backend from **one same-origin service**; no browser-only data store, fake login, or shared unauthenticated directory is used.
 
-Build for this repository's GitHub Pages subpath:
+### What visitors can do
+
+- Open a temporary anonymous workspace containing twelve fictional example records. A cryptographically random 256-bit opaque session cookie is HttpOnly, Secure, SameSite=Strict, host-only, and expires after 24 hours; only its SHA-256 hash is persisted. The same browser sees its server records after reload or service restart.
+- Create/edit/delete/search/filter fictional records with the bilingual interface and reset only their own workspace. Every read/write/count is scoped by workspace ID in SQL, and other workspaces' row IDs return 404. No actual user-account registration, invitations, or login/authorization hierarchy is implied.
+- Use only fictional names and @example.test email addresses. The live demo rejects other email domains and birth dates. Do not enter real personal information. This remains a portfolio demo, not production identity/access management.
+
+### Deployment package (one Docker service)
+
+The root Dockerfile builds the Next.js frontend with `npm run build:hosted` and builds the Go binary, then includes only the generated static frontend and binary in the runtime image, not the repository database or dependencies. Go serves the built frontend and real /api endpoints. The old browser-only GitHub Pages workflow was removed; **do not deploy this project through Pages as if it had a backend**.
+
+Configure a separate Railway service from the reviewed source, root Dockerfile, one replica only, and a dedicated persistent volume mounted at **/data**. The checked-in `railway.toml` uses Dockerfile and `/health`. Required runtime variables:
+
+| Setting | Value |
+| --- | --- |
+| PORT | platform-assigned service port (required; Railway provides it) |
+| PUBLIC_ORIGIN | actual HTTPS public service origin, e.g. `https://your-generated.railway.app`; no trailing slash |
+| DIRECTORY_MODE | `public` (Docker default) |
+| PUBLIC_BIND_HOST | `0.0.0.0` (Docker default; loopback for standalone tests) |
+| PUBLIC_DATA_DIR | `/data` (Docker default; actual mounted volume required) |
+| PUBLIC_STATIC_DIR | `/app/public` (Docker default) |
+
+Railway mounts volumes as root. The Docker entrypoint checks the actual /data mount, checks Railway's mount path when supplied, changes **only** the mounted directory owner to uid 10001, then drops privileges and starts the Go process with no extra capabilities. If the runtime overrides the image user, configure `RAILWAY_RUN_UID=0` to allow the short startup gate; the long-running Go service still runs as uid 10001. No recursive chown is performed. A missing volume, invalid HTTPS origin or wrong frontend build fails startup. The reverse proxy must terminate HTTPS and preserve the configured Host; forwarded origin/host headers are not trusted.
+
+The only dedicated database file is /data/public-demo.db. Public DB initialization checks the SQLite application marker **before opening any existing non-demo database for writes**. The tracked legacy users.db and local development directory.db are not copied into the container. Keep the service/database on one instance; do not configure replicas or reuse another application's volume.
+
+### Limits and security model
+
+- Absolute 24-hour session lifetime, maximum 80 active workspaces, 100 records per workspace, and database page-count cap. Expired workspaces are inaccessible immediately and deleted with cascade on subsequent API activity (cleanup is opportunistic, not a background task); idle periods can retain expired fictional rows until the next API request. No periodic requests are made by the service.
+- Global API cap 1200/min, workspace cap 120/min, new session creation capped at 12/min and 60/hour, strict request body and time limits. Fixed-window rate counters are in memory (restart clears them); SQLite's workspace/row caps persist. This is a bounded single-instance demo, not a production DDoS defense or per-account login.
+- Only same-origin API requests are allowed; unsafe methods require the exact HTTPS Origin, foreign hosts and cross-site fetches are rejected, no wildcard CORS. CSP restricts network and executable content to the same origin and blocks embedding. No raw session cookies or record contents are written to logs.
+- GET /health has no cookie, tenant allocation, DB writes or cleanup and is safe for platform rollout checks. Public-only POST /api/session bootstraps an anonymous workspace, POST /api/reset resets the current workspace after UI confirmation.
+
+### Local verification of both paths
+
+First run the normal Go API + Next production build with a fresh seeded test DB, as documented above, and `python qa/smoke.py`. Then build the hosted export:
 
 ```sh
 cd frontend
 npm ci
-npm run build:demo
+npm run lint
+npm run typecheck
+npm run build:hosted
+cd ../backend
+go test ./...
+go vet ./...
+go build -o /tmp/directory-public-v4 .
+cd ..
+DIRECTORY_HOSTED_BINARY=/tmp/directory-public-v4 python qa/hosted_smoke.py
 ```
 
-This creates **frontend/out/**, including .nojekyll for GitHub Pages. Publish only the contents of this static folder (no source checkout, DB, backend, .env or node_modules). The default base path is /user-management-app and all assets are served from that subpath. For a different static host, set NEXT_PUBLIC_DIRECTORY_BASE_PATH explicitly (empty for a root-domain host) before running the demo build.
+The hosted smoke test uses a temporary SQLite directory, local self-signed TLS reverse proxy and two independent browser contexts. It exercises the actual built frontend and Go binary, secure cookie flags, tenant isolation and cross-tenant ID denial, real CRUD and persistence after restarting Go, EN/TR mobile flow and workspace reset. No hosting account or real records are needed. Container image compilation/rollout still requires the actual hosting builder; never claim the site is live before verifying the resulting HTTPS URL.
 
-To verify both modes, run the existing local smoke test against the normal Go API + Next production build. Then build the public export and serve it under its base path using a local static HTTP server; run `qa/demo_smoke.py` with DIRECTORY_DEMO_URL set to that address. The static smoke test verifies all requested resources remain under the demo subpath, no API/fetch/write/external request is made, independent browsers have independent records, changes reload locally, and reset and EN/TR mobile CRUD work.
-
-GitHub Pages is a candidate static host; enabling Pages and publishing the exported artifact are separate hosting actions. The included **Publish static public demo** workflow is manually triggered only on the original public repository's main branch, with official actions pinned by commit SHA, read-only build permissions and separate Pages deployment permission. It never enables Pages automatically or deploys the backend.
-
-Once the owner has enabled **Settings → Pages → Build and deployment → Source: GitHub Actions** and the reviewed changes are merged, manually run the **Publish static public demo** workflow on main. The workflow uses the existing Pages base path, builds only the demo, and uploads only frontend/out; no additional token, paid hosting plan or compiled-artifact commit is required. The standard GitHub-hosted runner is free for public repositories, subject to GitHub's usage limits. Check the workflow result and test the actual Pages URL before describing it as live.
-
-Official setup references: [GitHub Pages workflow configuration](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) and [GitHub Actions billing and usage](https://docs.github.com/en/actions/concepts/billing-and-usage).
+Official deployment references: [Railway Dockerfiles](https://docs.railway.com/builds/dockerfiles), [volume mounting and permissions](https://docs.railway.com/volumes), and [health checks](https://docs.railway.com/deployments/healthchecks).
 
 ## Scope and limitations
 
-The local full-stack app and the static browser demo are **not production identity or access management systems**. Role/status are directory labels — there are no login credentials, authentication, authorization or invitation delivery. Never expose the localhost Go API or regular Next.js backend build publicly without proper authentication, authorization, CSRF policy and a production data strategy. Only the separate static build is intended for public portfolio viewing, using fictional demo records.
+The local full-stack app and the hosted anonymous demo are **not production identity or access management systems**. Roles/status are directory labels, not authorization decisions. Do not expose the ordinary localhost API publicly, use real customer data, add SMTP invitation delivery, or use an unrelated application's DB. The hosted mode is a bounded, anonymous, fictional portfolio demonstration that performs real server-side CRUD.

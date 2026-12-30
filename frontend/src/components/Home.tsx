@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
-import { ApiError, deleteUser, isPublicDemo, listUsers, Query, resetDemo, roles, saveUser, Stats, statuses, stats, subscribeDemo, User, UserInput, UserPage } from '@/services/UserService';
+import { ApiError, deleteUser, isPublicDemo, listUsers, Query, resetDemo, roles, saveUser, Stats, statuses, stats, User, UserInput, UserPage } from '@/services/UserService';
 import { copy, Copy, errorFields, errorMessage, Feedback, Locale, readableDate, setLanguage, validate } from '@/lib/i18n';
 
 const initialQuery: Query = {q:'', role:'', status:'', sort:'newest', page:1, pageSize:6};
@@ -90,7 +90,7 @@ function UserDialog({modal,onClose,onSuccess,t,locale}:{modal:EditModal,onClose:
           {input('fullname',t.fullName,'text',t.fullNamePlaceholder)}
           {input('username',t.username,'text',t.usernamePlaceholder)}
           {input('email',t.emailAddress,'email','name@example.test')}
-          {input('birthdate',t.birthDate,'date')}
+          {!isPublicDemo&&input('birthdate',t.birthDate,'date')}
           <div className="field-grid">
             <div className="field"><label htmlFor="user-role">{t.role}</label><select id="user-role" value={form.role} onChange={e=>set('role',e.target.value as UserInput['role'])} disabled={busy} aria-invalid={fields.includes('role')} aria-describedby={fields.includes('role')?'role-error':undefined}>
               {roles.map(role=><option key={role} value={role}>{t.roleNames[role]}</option>)}
@@ -159,7 +159,6 @@ export default function Home({locale}:{locale:Locale}) {
   const [modal,setModal]=useState<EditModal|null>(null);
   const [notice,setNotice]=useState<Feedback|null>(null);
   const [resetOpen,setResetOpen]=useState(false);
-  useEffect(()=>subscribeDemo(()=>setRevision(old=>old+1)),[]);
   useEffect(()=>{
     const timer=setTimeout(()=>setQuery(old=>old.q===search.trim()?old:{...old,q:search.trim(),page:1}),240);
     return ()=>clearTimeout(timer);
@@ -197,7 +196,7 @@ export default function Home({locale}:{locale:Locale}) {
       <a href="#overview" className="nav-item"><Icon name="grid" size={18}/> {t.overview}</a>
       <div className="sidebar-bottom">
         <span className="local-indicator"><span/> {isPublicDemo?t.publicDemo:t.localDemo}</span>
-        <p>{isPublicDemo?"Next.js · localStorage":"Next.js · Go · SQLite"}</p>
+        <p>Next.js · Go · SQLite</p>
         <p>{t.fictional}</p>
       </div>
     </aside>

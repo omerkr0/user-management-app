@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +19,15 @@ import (
 	"github.com/gorilla/mux"
 )
 
-type API struct{ store *database.Store }
+type Repository interface {
+	Get(context.Context, int64) (database.User, error)
+	Create(context.Context, database.Input) (database.User, error)
+	Update(context.Context, int64, database.Input) (database.User, error)
+	Delete(context.Context, int64) error
+	List(context.Context, database.Query) (database.Page, error)
+	Stats(context.Context) (database.Stats, error)
+}
+type API struct{ store Repository }
 type apiError struct {
 	Error  string            `json:"error"`
 	Code   string            `json:"code"`
@@ -26,7 +35,7 @@ type apiError struct {
 }
 
 // NewRouter is shared by the live local entry point and HTTP integration tests.
-func NewRouter(store *database.Store) http.Handler {
+func NewRouter(store Repository) http.Handler {
 	a := &API{store}
 	r := mux.NewRouter()
 	// Same-origin Next.js proxy; reject cross-origin mutation requests, including
@@ -69,6 +78,14 @@ func handleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, database.ErrNotFound):
 		respond(w, 404, apiError{Code: "not_found", Error: "User not found. Refresh the directory."})
+	case errors.Is(err, database.ErrPublicEmail):
+		respond(w, 422, apiError{Code: "demo_email", Error: "Use an @example.test email address in the public workspace."})
+	case errors.Is(err, database.ErrPublicBirthdate):
+		respond(w, 422, apiError{Code: "demo_birthdate", Error: "Birth dates are not accepted in the public demo."})
+	case errors.Is(err, database.ErrPublicLimit):
+		respond(w, 422, apiError{Code: "demo_limit", Error: "The public workspace record limit has been reached."})
+	case errors.Is(err, database.ErrWorkspace):
+		respond(w, 401, apiError{Code: "invalid_session", Error: "The demo workspace is unavailable or expired."})
 	case errors.Is(err, database.ErrConflict):
 		respond(w, 409, apiError{Code: "conflict", Error: "This username or email is already in use."})
 	default:
